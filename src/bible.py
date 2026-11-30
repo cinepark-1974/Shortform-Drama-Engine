@@ -181,3 +181,88 @@ def export_text(b: dict, parsed: dict) -> str:
                 else:
                     out.append(l["text"])
     return "\n".join(out)
+
+
+# ───────── 원고에서 바로 정리 (API 없음) ─────────
+_GENERIC = r"(남자|여자|이웃|행인|경찰|교도관|조사관|직원|의사|간호사|기자|손님|아이|노인|기사|목소리|형사\d*|젊은 형사|담당 형사|[가-힣]+의 변호사)\s*\d*"
+
+
+def from_script(parsed: dict) -> dict:
+    """정해진 형식(EP 줄 · S# 장면 머리 · 이름<TAB>대사)으로 쓴 원고를 그대로 읽어 작품 정리를 만든다. Claude 를 부르지 않는다.
+    - 인물: 대사한 이름 그대로. 성을 붙인 표기(윤미령)와 이름만(미령)은 많이 쓴 쪽으로 묶음
+    - 주인공: 대사가 가장 많은 인물. 단역: 직함·일반 명사 이름이거나 대사 6줄 이하·두 화 이하 등장
+    - 장소: 장면 머리의 장소 그대로. 'A, B' 에서 A 자체가 다른 장면의 장소면 A 세트로 묶음 (빗길 산복도로, 가드레일 옆 → 빗길 산복도로)"""
+    import re
+    from collections import Counter
+    eps = parsed["episodes"]
+    lines, ep_of, first = Counter(), {}, {}
+    for e in eps:
+        for s in e["scenes"]:
+            for l in s["lines"]:
+                if l["type"] == "dialogue" and l.get("who"):
+                    lines[l["who"]] += 1
+                    ep_of.setdefault(l["who"], set()).add(e["ep"])
+                    first.setdefault(l["who"], e["ep"])
+    # 성 붙인 표기 묶기: '윤미령' ↔ '미령' (한 글자 성 + 같은 이름)
+    canon = {}
+    for n in lines:
+        for m in lines:
+            if n != m and len(n) == len(m) + 1 and n.endswith(m) and re.fullmatch(r"[가-힣]{2,4}", n):
+                big, small = (n, m) if lines[n] >= lines[m] else (m, n)
+                canon[small] = big if canon.get(big) is None else canon[big]
+    names = Counter()
+    for n, k in lines.items():
+        names[canon.get(n, n)] += k
+    eps_n = {c: set() for c in names}
+    for n, s in ep_of.items():
+        eps_n[canon.get(n, n)] |= s
+    intro = " ".join(parsed.get("intro") or [])
+    # 주인공: 표지 소개 글에서 '이름+은/는/이/가'로 처음 나오는 인물 (없으면 대사가 가장 많은 인물)
+    hits = []
+    for n in names:
+        for a in [n] + [x for x, c in canon.items() if c == n]:
+            m = re.search(re.escape(a) + r"(은|는|이|가)(?![가-힣])", intro)
+            if m:
+                hits.append((m.start(), n))
+    lead = min(hits)[1] if hits else (names.most_common(1)[0][0] if names else "")
+    in_intro = {n for n in names if any(a in intro for a in [n] + [x for x, c in canon.items() if c == n])}
+
+    def extra(n):
+        if n in in_intro and not re.fullmatch(_GENERIC, n):
+            return False
+        return bool(re.fullmatch(_GENERIC, n)) or (names[n] <= 6 and len(eps_n[n]) <= 2)
+    order = sorted(names, key=lambda n: (n != lead, extra(n), -names[n]))
+    chars = []
+    for n in order:
+        al = sorted(a for a, c in canon.items() if c == n)
+        fe = min(first.get(a, 999) for a in [n] + al)
+        if n == lead:
+            role = f"주인공. 대사 {names[n]}줄, EP {fe} 첫 등장."
+        elif extra(n):
+            role = f"단역. 대사 {names[n]}줄, {len(eps_n[n])}개 화에 등장."
+        else:
+            role = f"대사 {names[n]}줄, {len(eps_n[n])}개 화에 등장, EP {fe} 첫 등장."
+        chars.append({"name": n, "aliases": al, "role": role, "age": ""})
+    gm = {a: c for a, c in canon.items()}
+    # 장소
+    places = Counter(s["place"] for e in eps for s in e["scenes"] if s["place"])
+    def base(p):
+        a = p.split(",")[0].strip()
+        return a if ("," in p and a in places) else p
+    sets = Counter()
+    for p, k in places.items():
+        sets[base(p)] += k
+    first_action = {}
+    for e in eps:
+        for s in e["scenes"]:
+            b = base(s["place"]) if s["place"] else ""
+            if b and b not in first_action:
+                first_action[b] = next((l["text"] for l in s["lines"] if l["type"] == "action"), "")[:120]
+    locs, idmap = [], {}
+    for i, (p, _) in enumerate(sets.most_common(), start=1):
+        lid = f"L{i:02d}"
+        idmap[p] = lid
+        locs.append({"id": lid, "name": p, "desc": first_action.get(p, "")})
+    scene_loc = {f"{e['ep']}-{s['no']}": idmap[base(s["place"])] for e in eps for s in e["scenes"] if s["place"]}
+    return validate({"characters": chars, "speaker_map": {"global": gm, "by_ep": {}}, "locations": locs,
+                     "scene_loc": scene_loc, "issues": [], "source": "script"}, parsed)

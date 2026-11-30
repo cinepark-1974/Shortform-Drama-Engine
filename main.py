@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.10.3"
+VERSION = "v1.11.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -128,7 +128,7 @@ HOW = {
     "dub": "콘티의 대사를 인물별 고정 목소리로 만듭니다 (ElevenLabs). 만든 음성을 다시 글자로 받아 적어 대본과 비교하고, 다르게 읽힌 줄은 2회까지 다시 만듭니다. 음성이 컷보다 길면 편집에서 컷을 늘립니다.",
     "clip": "확정한 스틸을 첫 프레임으로 넣어 영상을 만듭니다. 말 없는 컷은 Kling, 립싱크 컷은 더빙 음성으로 OmniHuman. 만든 직후 엔진이 검사하고, 불합격이면 다시 만듭니다. 립싱크가 두 번 실패하면 뒷모습·속마음으로 바꿉니다.",
     "still": "컷마다 장면 그림을 만듭니다. 인물 확정 그림과 장소 마스터를 기준 그림으로 넣고, 만든 직후 Claude 가 자동 검수합니다(지시문 대상·동작·몸에 거는 소품·같은 얼굴·글자·손). 불합격이면 이유를 지시문에 붙여 2회까지 다시 만들고, 그래도 불합격인 컷만 빨간 표시가 남습니다.",
-    "script": "대본을 읽고 작품 정리를 합니다. 엔진은 인물 표기와 장소 세트만 통일하고, 설정 충돌은 '수정 제안'으로 남깁니다. 원고 수정은 감독님이 직접 하고, 고친 원고를 다시 올리면 됩니다.",
+    "script": "원고를 올리면 장면 머리(S#)와 대사 이름을 그대로 읽어 인물·장소 세트를 바로 정리합니다. Claude 를 쓰지 않습니다. 원고 수정은 감독님이 직접 하고, 고친 원고를 다시 올리면 정리도 다시 됩니다.",
     "cast": "인물마다 프로필을 확정하고 얼굴 후보 중 1장을 고릅니다. 장소는 넓은 마스터 1장을 고릅니다. 직접 만든 이미지는 올리기로 넣습니다.",
     "cut": "대본을 콘티로 바꿉니다. 컷마다 '첫 장면'(스틸로 찍을 사진 한 장, 정지된 한 순간)과 '움직임'(영상에서 일어날 동작 하나)을 따로 쓰고, 감수 AI가 사진 한 장으로 찍히지 않는 컷을 고치거나 나눕니다. 한 화를 14~16컷, 50~70초로 잘게 나눕니다 (보통 컷 1.5~3초, 클라이맥스 한 컷만 4~6초 버티기). 말하는 얼굴은 정지 컷 2.5초 이하, 긴 대사는 듣는 사람 컷으로 이어 갑니다. 컷마다 크기·각도·움직임 종류·대사·화면 글자를 정하고 스틸·영상 지시문을 만듭니다. 빨간 표시는 고쳐야 할 컷입니다.",
 }
@@ -898,16 +898,19 @@ if not work:
                 _nb = None
             else:
                 st.success(f"작품 정리 함께 적용: 인물 {len(_nb['characters'])}명 · 장소 세트 {len(_nb.get('locations', []))}곳 (Claude 호출 없음)")
+        else:
+            _fb = bb.from_script(parsed)
+            st.success(f"작품 정리는 원고에서 바로 만듭니다 (Claude 호출 없음): 주인공 {_fb['characters'][0]['name'] if _fb['characters'] else '-'} · "
+                       f"인물 {len(_fb['characters'])}명 · 장소 세트 {len(_fb['locations'])}곳")
         if st.button("이 대본으로 작품 만들기", type="primary"):
             wid = dt.datetime.now(KST).strftime("%y%m%d") + "-" + uuid.uuid4().hex[:4]
             store.put_bytes(f"works/{wid}/script.{up.name.rsplit('.', 1)[-1].lower()}", raw)
             save({"id": wid, "title": parsed["title"] or up.name, "created": now(), "channel": channel, "subs": subs,
                   "parsed": parsed, "summary": summ, "bible": None, "main_n": 6, "loc_n": 8,
                   "cast": {}, "loc": {}, "eps": {}, "cuts": {}, "master_mode": True})
-            if _nb:                                    # 함께 올린 작품 정리를 바로 적용 (Claude 호출 없음)
-                _w = store.load_work(wid)
-                st.session_state["bible_notes"] = apply_bible(_w, bb.validate(_nb, parsed))
-                save(_w)
+            _w = store.load_work(wid)                  # 작품 정리: 함께 올린 파일, 없으면 원고에서 바로 (어느 쪽도 Claude 호출 없음)
+            st.session_state["bible_notes"] = apply_bible(_w, bb.validate(_nb, parsed) if _nb else bb.from_script(parsed))
+            save(_w)
             st.session_state["wid"] = wid
             st.rerun()
     st.stop()
@@ -986,19 +989,15 @@ if cur == "script":
                 if p2.get("title"):
                     work["title"] = p2["title"]
                 work["script_changed_eps"] = sorted(set(work.get("script_changed_eps", [])) | set(changed))
-                if _nb2:
-                    _v2 = bb.validate(_nb2, p2)
-                    if not (_v2["_missing_scenes"] or _v2["_bad_loc"]):
-                        st.session_state["bible_notes"] = apply_bible(work, _v2)
-                        work.pop("bible_stale", None)
-                    else:
-                        work["bible_stale"] = True
-                elif new_sp or new_pl or gone_sp:
-                    work["bible_stale"] = True
+                _v2 = bb.validate(_nb2, p2) if _nb2 else None
+                if not _v2 or _v2["_missing_scenes"] or _v2["_bad_loc"]:
+                    _v2 = bb.from_script(p2)            # 정리 파일이 없거나 원고와 안 맞으면 원고에서 바로 (Claude 호출 없음)
+                st.session_state["bible_notes"] = apply_bible(work, _v2)
+                work.pop("bible_stale", None)
                 save(work)
                 st.rerun()
     if work.get("bible_stale"):
-        st.warning("원고가 바뀌어 인물·장소가 달라졌습니다. 아래 '작품 정리'를 다시 돌려 주세요.")
+        st.warning("원고가 바뀌어 인물·장소가 달라졌습니다. 아래 '원고에서 다시 정리 (무료)'를 눌러 주세요.")
     if work.get("script_changed_eps"):
         _ce = work["script_changed_eps"]
         st.warning(f"원고가 바뀐 화: {', '.join(map(str, _ce[:40]))}{' …' if len(_ce) > 40 else ''} · 이 화들의 콘티는 다시 만들어야 합니다.")
@@ -1011,7 +1010,14 @@ if cur == "script":
     with t_bible:
         c1, c2, c3 = st.columns(3)
         with c1:
-            if st.button("AI로 작품 정리 (Claude)", type="primary", disabled=not KEYS.get("ANTHROPIC_API_KEY")):
+            if st.button("원고에서 다시 정리 (무료)", type="primary", key="bible_free",
+                         help="원고의 장면 머리와 대사 이름을 그대로 읽어 인물·장소를 정리합니다. Claude 를 쓰지 않습니다."):
+                st.session_state["bible_notes"] = apply_bible(work, bb.from_script(parsed))
+                work.pop("bible_stale", None)
+                save(work)
+                st.rerun()
+            if st.button("AI로 다듬기 (Claude · 유료)", disabled=not KEYS.get("ANTHROPIC_API_KEY"),
+                         help="원고 형식이 흐트러져 이름·장소 표기가 화마다 다를 때만 씁니다. 형식대로 쓴 원고는 필요 없습니다."):
                 with st.status("장면 전체를 읽고 인물·장소를 통일하는 중… (3~5분, 창을 닫지 마세요)") as s:
                     if "intro" not in parsed:      # 예전에 올린 작품: 저장된 대본에서 표지 소개 글만 다시 읽음
                         for _ext in ("docx", "txt"):
