@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.9.9"
+VERSION = "v1.10.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -874,6 +874,54 @@ if cur == "script":
             work["channel"] = ch_new.strip()
             save(work)
             st.rerun()
+    with st.expander("고친 원고 올리기 (같은 작품에서 원고만 바꾸기)"):
+        st.markdown("<div class='small'>캐스팅·의상 설계·컷은 그대로 두고 원고만 바꿉니다. 바뀐 화를 찾아 알려 드립니다. "
+                    "바뀐 화의 콘티는 03 이후에서 다시 만들면 됩니다. 인물이나 장소가 늘었으면 작품 정리를 다시 돌립니다.</div>", unsafe_allow_html=True)
+        up2 = st.file_uploader("고친 원고 (docx · txt)", type=["docx", "txt"], key="script_replace")
+        if up2:
+            raw2 = up2.getvalue()
+            p2 = script_parser.parse(script_parser.read_text(raw2, up2.name))
+            s2 = script_parser.summarize(p2)
+
+            def _ep_sig(e):
+                return json.dumps(e.get("scenes", []), ensure_ascii=False, sort_keys=True) + e.get("hook", "")
+            old = {e["ep"]: _ep_sig(e) for e in parsed["episodes"]}
+            changed = [e["ep"] for e in p2["episodes"] if old.get(e["ep"]) != _ep_sig(e)]
+            new_sp = sorted(set(s2["dialogue_lines"]) - set(summ["dialogue_lines"]))
+            gone_sp = sorted(set(summ["dialogue_lines"]) - set(s2["dialogue_lines"]))
+            new_pl = sorted(set(s2["places"]) - set(summ["places"]))
+            st.info(f"「{p2['title']}」 {s2['episodes']}화 · 장면 {s2['scenes']}개 · 바뀐 화 {len(changed)}개"
+                    + (f" ({', '.join(map(str, changed[:40]))}{' …' if len(changed) > 40 else ''})" if changed else ""))
+            if new_sp:
+                st.warning(f"새 대사 인물: {', '.join(new_sp)}")
+            if gone_sp:
+                st.warning(f"사라진 대사 인물: {', '.join(gone_sp)}")
+            if new_pl:
+                st.warning(f"새 장소: {', '.join(new_pl)}")
+            if st.button("이 원고로 바꾸기", type="primary", key="script_replace_go"):
+                ext2 = up2.name.rsplit(".", 1)[-1].lower()
+                for _ext in ("docx", "txt"):            # 예전 원고는 backup 으로
+                    _old = store.get_bytes(f"works/{work['id']}/script.{_ext}")
+                    if _old:
+                        store.put_bytes(f"works/{work['id']}/backup/script_{dt.datetime.now(KST).strftime('%y%m%d%H%M')}.{_ext}", _old)
+                store.put_bytes(f"works/{work['id']}/script.{ext2}", raw2)
+                work["parsed"], work["summary"] = p2, s2
+                if p2.get("title"):
+                    work["title"] = p2["title"]
+                work["script_changed_eps"] = sorted(set(work.get("script_changed_eps", [])) | set(changed))
+                if new_sp or new_pl or gone_sp:
+                    work["bible_stale"] = True
+                save(work)
+                st.rerun()
+    if work.get("bible_stale"):
+        st.warning("원고가 바뀌어 인물·장소가 달라졌습니다. 아래 '작품 정리'를 다시 돌려 주세요.")
+    if work.get("script_changed_eps"):
+        _ce = work["script_changed_eps"]
+        st.warning(f"원고가 바뀐 화: {', '.join(map(str, _ce[:40]))}{' …' if len(_ce) > 40 else ''} · 이 화들의 콘티는 다시 만들어야 합니다.")
+        if st.button("확인함 (표시 지우기)", key="ce_clear"):
+            work.pop("script_changed_eps", None)
+            save(work)
+            st.rerun()
     t_bible, t_board, t_read, t_out = st.tabs(["작품 정리", "화별 진행판", "대본 보기", "정리본 내보내기"])
 
     with t_bible:
@@ -888,6 +936,7 @@ if cur == "script":
                                 parsed["intro"] = script_parser.parse(script_parser.read_text(_raw, f"s.{_ext}")).get("intro", [])
                                 break
                     st.session_state["bible_notes"] = apply_bible(work, bb.build(KEYS["ANTHROPIC_API_KEY"], parsed, MODEL))
+                    work.pop("bible_stale", None)
                     save(work)
                     s.update(label="작품 정리 완료", state="complete")
                 st.rerun()
@@ -895,6 +944,7 @@ if cur == "script":
             jf = st.file_uploader("정리 결과 불러오기 (JSON)", type=["json"], key="bible_up")
             if jf and st.button("불러온 정리 결과 적용"):
                 st.session_state["bible_notes"] = apply_bible(work, bb.validate(json.loads(jf.getvalue().decode("utf-8")), parsed))
+                work.pop("bible_stale", None)
                 save(work)
                 st.rerun()
         with c3:
@@ -1472,6 +1522,74 @@ elif cur == "cast":
                 design.register(work, work["design"], cuts=False)
             save(work)
             st.rerun()
+        _others = [w for w in store.works() if w.get("id") != work["id"]]
+        if _others:
+            with st.expander("다른 작품에서 배우 가져오기", expanded=not any(v.get("pick") for v in work.get("cast", {}).values())):
+                st.markdown("<div class='small'>예전 작품에서 확정한 얼굴(정면)과 캐스팅 시트(헤드샷·전신·측면·뒷모습), 영어 지시문을 그대로 가져옵니다. "
+                            "그림은 이 작품 폴더로 복사하므로 예전 작품을 지워도 남습니다. 룩(의상)은 가져오지 않습니다. 의상은 이 작품의 의상 설계로 새로 입힙니다.</div>",
+                            unsafe_allow_html=True)
+                _src_id = st.selectbox("가져올 작품", [w["id"] for w in _others],
+                                       format_func=lambda i: next(f"{w.get('title', '')}  ·  {i}" for w in _others if w["id"] == i), key="imp_src")
+                _src = store.load_work(_src_id) or {}
+                _picked = {n: v for n, v in (_src.get("cast") or {}).items() if v.get("pick") and "__" not in n}
+                if not _picked:
+                    st.caption("이 작품에는 확정한 배우가 없습니다.")
+                else:
+                    _alias = {a.replace(" ", ""): r["name"] for r in B["characters"] for a in [r["name"]] + r.get("aliases", [])}
+                    _targets = ["가져오지 않음"] + [r["name"] for r in B["characters"]]
+                    _plan = []
+                    for _n, _v in _picked.items():
+                        _g = _alias.get(_n.replace(" ", ""))
+                        if not _g:
+                            _g = next((r["name"] for r in B["characters"] if _n in r["name"] or r["name"] in _n), "가져오지 않음")
+                        _c1, _c2 = st.columns([1, 3])
+                        with _c1:
+                            _d = img_bytes(_v["pick"])
+                            if _d:
+                                st.image(_d, width="stretch")
+                        with _c2:
+                            _t = st.selectbox(f"{_n} → 이 작품의", _targets, index=_targets.index(_g) if _g in _targets else 0,
+                                              key=f"imp_{_src_id}_{_n}")
+                            if _t != "가져오지 않음" and work.get("cast", {}).get(_t, {}).get("pick"):
+                                st.caption(f"{_t}은(는) 이미 확정된 얼굴이 있습니다. 가져오면 바뀝니다.")
+                        _plan.append((_n, _v, _t))
+                    _go = [(n, v, t) for n, v, t in _plan if t != "가져오지 않음"]
+                    _dup = {t for _, _, t in _go if [x[2] for x in _go].count(t) > 1}
+                    if _dup:
+                        st.warning(f"한 인물에 배우가 두 명 연결되어 있습니다: {', '.join(_dup)}")
+                    elif _go and st.button(f"배우 {len(_go)}명 가져오기", type="primary", key="imp_go"):
+                        with st.spinner("그림을 이 작품 폴더로 복사하는 중…"):
+                            for _n, _v, _t in _go:
+                                _base = f"works/{work['id']}/cast/{slug(_t)}"
+
+                                def _cp(k, tag):
+                                    _b = store.get_bytes(k) if k else None
+                                    if not _b:
+                                        return None
+                                    _nk = f"{_base}/{tag}_imp_{uuid.uuid4().hex[:6]}.jpg"
+                                    store.put_bytes(_nk, _b, "image/jpeg")
+                                    return _nk
+                                _ci = work.setdefault("cast", {}).setdefault(_t, {})
+                                _pk = _cp(_v["pick"], "up")
+                                if not _pk:
+                                    st.error(f"{_n}: 정면 그림을 찾지 못했습니다.")
+                                    continue
+                                _ci["pick"] = _pk
+                                _ci.setdefault("cands", []).append(_pk)
+                                _vw = {}
+                                if _v.get("views_of") == _v["pick"]:
+                                    for _sv, _sk in (_v.get("views") or {}).items():
+                                        _nk = _cp(_sk, f"sheet_{_sv}")
+                                        if _nk:
+                                            _vw[_sv] = _nk
+                                _ci["views"], _ci["views_of"] = _vw, _pk
+                                for _f in ("prompt_en", "age", "look_ko", "outfit_ko", "sex"):
+                                    if _v.get(_f):
+                                        _ci[_f] = _v[_f]
+                                _ci["imported_from"] = f"{_src_id}:{_n}"
+                                st.session_state.pop(f"p_cast_{_t}", None)
+                            save(work)
+                        st.rerun()
         main_n = st.slider("기준 이미지를 만들 인물 수 (주인공부터)", 1, max(1, len(chars_all)), min(work.get("main_n", 6), max(1, len(chars_all))))
         if main_n != work.get("main_n"):
             work["main_n"] = main_n
