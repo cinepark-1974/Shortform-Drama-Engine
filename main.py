@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.10.1"
+VERSION = "v1.10.2"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -195,6 +195,26 @@ def save(work: dict):
 
 
 # ───────── 작품 상태 ─────────
+
+def split_uploads(files):
+    """한 번에 끌어다 놓은 파일들 → (원고 파일, 작품 정리 dict 또는 None, 오류)."""
+    files = files or []
+    if not isinstance(files, list):
+        files = [files]
+    scr = [f for f in files if f.name.lower().endswith((".docx", ".txt"))]
+    js = [f for f in files if f.name.lower().endswith(".json")]
+    if len(scr) > 1:
+        return None, None, "원고는 한 개만 올려 주세요."
+    bible_ = None
+    if js:
+        try:
+            bible_ = json.loads(js[0].getvalue().decode("utf-8"))
+            if not (isinstance(bible_, dict) and bible_.get("characters") and bible_.get("scene_loc")):
+                return None, None, f"{js[0].name} 은 작품 정리 파일이 아닙니다."
+        except Exception:
+            return None, None, f"{js[0].name} 을 읽지 못했습니다."
+    return (scr[0] if scr else None), bible_, ""
+
 def apply_bible(work: dict, newb: dict) -> list[str]:
     """작품 정리를 새로 적용한다. 인물 이름·장소 번호가 바뀌어도 확정한 그림이 따라가도록 옮기고, 이전 정리는 되돌릴 수 있게 보관한다.
     → 옮긴 내용 목록"""
@@ -849,7 +869,11 @@ if not work:
     brief("script", "대본을 올려 주세요")
     c1, c2 = st.columns([2, 1])
     with c1:
-        up = st.file_uploader("Shortform-Engine 대본 (docx · txt)", type=["docx", "txt"])
+        _ups = st.file_uploader("원고(docx · txt)와 작품 정리(json)를 한꺼번에 끌어다 놓으세요. 정리 파일이 있으면 Claude 를 쓰지 않습니다.",
+                                type=["docx", "txt", "json"], accept_multiple_files=True)
+        up, _nb, _uerr = split_uploads(_ups)
+        if _uerr:
+            st.error(_uerr)
     with c2:
         channel = st.text_input("송출 채널", "", placeholder="채널 이름 (나중에 01 대본에서 바꿀 수 있음)")
         subs = st.multiselect("자막 언어", ["한국어", "영어", "일본어"], default=["한국어", "영어"])
@@ -860,12 +884,23 @@ if not work:
         st.success(f"「{parsed['title']}」 {summ['episodes']}화 · 장면 {summ['scenes']}개 · 대사 인물 {len(summ['dialogue_lines'])}명 · 장면 머리 장소 {len(summ['places'])}가지")
         if summ["missing_hook"]:
             st.warning(f"훅 자막이 없는 화: {summ['missing_hook']}")
+        if _nb:
+            _v = bb.validate(json.loads(json.dumps(_nb)), parsed)
+            if _v["_missing_scenes"] or _v["_bad_loc"]:
+                st.warning(f"작품 정리 파일이 이 원고와 맞지 않습니다 (빠진 장면 {len(_v['_missing_scenes'])}개). 정리 없이 만들고 01 대본에서 다시 정리하세요.")
+                _nb = None
+            else:
+                st.success(f"작품 정리 함께 적용: 인물 {len(_nb['characters'])}명 · 장소 세트 {len(_nb.get('locations', []))}곳 (Claude 호출 없음)")
         if st.button("이 대본으로 작품 만들기", type="primary"):
             wid = dt.datetime.now(KST).strftime("%y%m%d") + "-" + uuid.uuid4().hex[:4]
             store.put_bytes(f"works/{wid}/script.{up.name.rsplit('.', 1)[-1].lower()}", raw)
             save({"id": wid, "title": parsed["title"] or up.name, "created": now(), "channel": channel, "subs": subs,
                   "parsed": parsed, "summary": summ, "bible": None, "main_n": 6, "loc_n": 8,
-                  "cast": {}, "loc": {}, "eps": {}, "cuts": {}})
+                  "cast": {}, "loc": {}, "eps": {}, "cuts": {}, "master_mode": True})
+            if _nb:                                    # 함께 올린 작품 정리를 바로 적용 (Claude 호출 없음)
+                _w = store.load_work(wid)
+                st.session_state["bible_notes"] = apply_bible(_w, bb.validate(_nb, parsed))
+                save(_w)
             st.session_state["wid"] = wid
             st.rerun()
     st.stop()
@@ -908,7 +943,11 @@ if cur == "script":
     with st.expander("고친 원고 올리기 (같은 작품에서 원고만 바꾸기)"):
         st.markdown("<div class='small'>캐스팅·의상 설계·컷은 그대로 두고 원고만 바꿉니다. 바뀐 화를 찾아 알려 드립니다. "
                     "바뀐 화의 콘티는 03 이후에서 다시 만들면 됩니다. 인물이나 장소가 늘었으면 작품 정리를 다시 돌립니다.</div>", unsafe_allow_html=True)
-        up2 = st.file_uploader("고친 원고 (docx · txt)", type=["docx", "txt"], key="script_replace")
+        _ups2 = st.file_uploader("고친 원고(docx · txt) — 작품 정리(json)가 있으면 함께 끌어다 놓으세요", type=["docx", "txt", "json"],
+                                 accept_multiple_files=True, key="script_replace")
+        up2, _nb2, _uerr2 = split_uploads(_ups2)
+        if _uerr2:
+            st.error(_uerr2)
         if up2:
             raw2 = up2.getvalue()
             p2 = script_parser.parse(script_parser.read_text(raw2, up2.name))
@@ -940,7 +979,14 @@ if cur == "script":
                 if p2.get("title"):
                     work["title"] = p2["title"]
                 work["script_changed_eps"] = sorted(set(work.get("script_changed_eps", [])) | set(changed))
-                if new_sp or new_pl or gone_sp:
+                if _nb2:
+                    _v2 = bb.validate(_nb2, p2)
+                    if not (_v2["_missing_scenes"] or _v2["_bad_loc"]):
+                        st.session_state["bible_notes"] = apply_bible(work, _v2)
+                        work.pop("bible_stale", None)
+                    else:
+                        work["bible_stale"] = True
+                elif new_sp or new_pl or gone_sp:
                     work["bible_stale"] = True
                 save(work)
                 st.rerun()
