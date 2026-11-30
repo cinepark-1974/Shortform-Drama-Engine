@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.10.2"
+VERSION = "v1.10.3"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -196,6 +196,12 @@ def save(work: dict):
 
 # ───────── 작품 상태 ─────────
 
+
+def is_extra(c: dict) -> bool:
+    """단역 판정: 작품 정리의 role 이 '단역'으로 시작하거나 이름이 경찰·교도관 같은 직함뿐인 인물. '박 형사'·'운전기사로 들어온다'는 단역이 아니다."""
+    role, nm = c.get("role", "").strip(), c.get("name", "").strip()
+    return bool(re.match(r"단역|행인", role) or re.fullmatch(r"(남자|여자|이웃|행인|경찰|교도관|조사관|직원|의사|간호사)\s*\d*", nm))
+
 def split_uploads(files):
     """한 번에 끌어다 놓은 파일들 → (원고 파일, 작품 정리 dict 또는 None, 오류)."""
     files = files or []
@@ -278,7 +284,8 @@ def chars_ranked(work: dict) -> list[str]:
     def rank(i_c):
         i, c = i_c
         role = c.get("role", "")
-        return (0 if c["name"] == work.get("lead") or (not work.get("lead") and "주인공" in role) else 2 if re.search(r"단역|행인|직원 \d|경찰|교도관", role + c["name"]) else 1, i, -n.get(c["name"], 0))
+        _lead = work.get("lead") if work.get("lead") in {x["name"] for x in chars} else None   # 원고가 바뀌어 사라진 주인공 지정은 무시
+        return (0 if c["name"] == _lead or (not _lead and "주인공" in role) else 2 if is_extra(c) else 1, i, -n.get(c["name"], 0))
     return [c["name"] for _, c in sorted(enumerate(chars), key=rank)]
 
 
@@ -1584,6 +1591,10 @@ elif cur == "cast":
         _lead_now = chars_all[0] if chars_all else ""
         _lead = st.selectbox("주인공", _lead_opts, index=_lead_opts.index(_lead_now) if _lead_now in _lead_opts else 0, key="lead_pick",
                              help="주인공이 맨 위에 옵니다. 작품 정리가 주인공을 잘못 잡았을 때만 바꾸면 됩니다.")
+        if work.get("lead") and work["lead"] not in _lead_opts:   # 원고가 바뀌어 사라진 인물이 주인공으로 남아 있으면 지움
+            work.pop("lead")
+            save(work)
+            st.rerun()
         if _lead != work.get("lead") and _lead != _lead_now:
             work["lead"] = _lead
             save(work)
@@ -1674,12 +1685,19 @@ elif cur == "cast":
         chars = chars_all[:main_n]
         _roles = {r["name"]: r for r in B["characters"]}
         for _nm, _r in _roles.items():                 # 단역(경찰·교도관 등)은 마스터 기본복이 아니라 제 옷 그대로 캐스팅
-            if re.search(r"단역|행인|경찰|교도관|형사|의사|간호사|기사|직원", _r.get("role", "") + _nm) and not work.get("cast", {}).get(_nm, {}).get("extra"):
-                work.setdefault("cast", {}).setdefault(_nm, {})["extra"] = True
+            _ci = work.setdefault("cast", {}).setdefault(_nm, {})
+            if is_extra(_r) and not _ci.get("extra"):
+                _ci["extra"] = True
+                save(work)
+            elif not is_extra(_r) and _ci.get("extra") and not _ci.get("pick"):   # 예전 규칙이 주연(박 형사·강도윤)을 단역으로 잘못 찍은 것 되돌림
+                _ci.pop("extra", None)
+                if _ci.get("prompt_en", "").startswith("A Korean adult man in his thirties with an ordinary natural face, a supporting extra."):
+                    _ci.pop("prompt_en", None)
+                    st.session_state.pop(f"p_cast_{_nm}", None)
                 save(work)
         for _x in (work.get("design") or {}).get("extras", []):      # 단역: 의상 설계의 단역 의상으로 지시문을 바로 채움
             _nm = _x.get("who")
-            if _nm in _roles and _x.get("desc_en") and not work.get("cast", {}).get(_nm, {}).get("prompt_en"):
+            if _nm in _roles and is_extra(_roles[_nm]) and _x.get("desc_en") and not work.get("cast", {}).get(_nm, {}).get("prompt_en"):
                 _ci = work.setdefault("cast", {}).setdefault(_nm, {})
                 _ci["prompt_en"] = imagegen.clean_banned("A Korean adult man in his thirties with an ordinary natural face, a supporting extra. "
                                                          + _x["desc_en"])
