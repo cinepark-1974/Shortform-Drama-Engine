@@ -108,8 +108,40 @@ class Store:
     def save_work(self, work: dict) -> None:
         self.put_json(f"works/{work['id']}/work.json", work)
         idx = [w for w in self.works() if w["id"] != work["id"]]
-        idx.insert(0, {"id": work["id"], "title": work["title"], "created": work.get("created", "")})
+        idx.insert(0, {"id": work["id"], "title": work["title"], "created": work.get("created", ""),
+                       "eps": len((work.get("parsed") or {}).get("episodes") or []),
+                       "cast": sum(1 for v in (work.get("cast") or {}).values() if isinstance(v, dict) and v.get("pick"))})
         self.save_index(idx)
+
+    def delete_prefix(self, prefix: str) -> int:
+        """prefix 아래 파일을 모두 지운다 → 지운 개수."""
+        full, n = PREFIX + prefix, 0
+        if self.r2:
+            c, token = self._client(), None
+            while True:
+                kw = {"Bucket": self.bucket, "Prefix": full}
+                if token:
+                    kw["ContinuationToken"] = token
+                r = c.list_objects_v2(**kw)
+                objs = [{"Key": o["Key"]} for o in r.get("Contents", [])]
+                for i in range(0, len(objs), 1000):
+                    c.delete_objects(Bucket=self.bucket, Delete={"Objects": objs[i:i + 1000], "Quiet": True})
+                n += len(objs)
+                if not r.get("IsTruncated"):
+                    break
+                token = r.get("NextContinuationToken")
+        else:
+            import shutil
+            p = self.root / full
+            if p.exists():
+                n = sum(1 for x in p.rglob("*") if x.is_file())
+                shutil.rmtree(p)
+        return n
+
+    def delete_work(self, wid: str) -> int:
+        n = self.delete_prefix(f"works/{wid}/")
+        self.save_index([w for w in self.works() if w["id"] != wid])
+        return n
 
 
 def secrets_dict() -> dict:

@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.10.0"
+VERSION = "v1.10.1"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -685,15 +685,31 @@ def brief(stage, todo):
 with st.sidebar:
     st.markdown("### 작품")
     works = store.works()
-    labels = ["＋ 새 작품"] + [f"{w['title']}  ·  {w['id']}" for w in works]
+    if any("eps" not in w for w in works) and not st.session_state.get("idx_fixed"):   # 예전 목록: 화 수·배우 수 채우기 (한 번)
+        for w in works:
+            _x = store.load_work(w["id"]) or {}
+            w["eps"] = len((_x.get("parsed") or {}).get("episodes") or [])
+            w["cast"] = sum(1 for v in (_x.get("cast") or {}).values() if isinstance(v, dict) and v.get("pick"))
+        store.save_index(works)
+        st.session_state["idx_fixed"] = True
+    _wmap = {w["id"]: w for w in works}
+
+    def _wlabel(i):                                  # 제목이 길어 잘려도 구별되게: 만든 날·번호·화 수·배우 수를 앞에
+        if i is None:
+            return "＋ 새 작품"
+        w = _wmap[i]
+        bits = [i]
+        if w.get("eps"):
+            bits.append(f"{w['eps']}화")
+        if w.get("cast"):
+            bits.append(f"배우 {w['cast']}명")
+        return " · ".join(bits) + f" · {w['title']}"
     if "wid" not in st.session_state and works:      # 앱을 새로 열면 마지막으로 저장한 작품을 바로 연다
         st.session_state["wid"] = works[0]["id"]
-    idx = 0
-    for i, w in enumerate(works, start=1):
-        if w["id"] == st.session_state.get("wid"):
-            idx = i
-    sel = st.selectbox("작품 선택", labels, index=idx, label_visibility="collapsed")
-    st.session_state["wid"] = None if sel == "＋ 새 작품" else sel.rsplit("·", 1)[-1].strip()
+    _opts = [None] + [w["id"] for w in works]
+    idx = _opts.index(st.session_state.get("wid")) if st.session_state.get("wid") in _opts else 0
+    sel = st.selectbox("작품 선택", _opts, index=idx, format_func=_wlabel, label_visibility="collapsed")
+    st.session_state["wid"] = sel
     st.caption("저장은 자동입니다. 대본·작품 정리·캐스팅·컷은 만들거나 고르는 즉시 저장소에 저장되고, 앱을 다시 열면 마지막 작품이 열립니다.")
     if st.session_state.get("wid"):
         with st.expander("작품 전체 저장 · 불러오기 (json)"):
@@ -726,6 +742,21 @@ with st.sidebar:
                         store.save_work(_n)
                         st.session_state["wid"] = _n["id"]
                         st.rerun()
+    if st.session_state.get("wid"):
+        with st.expander("이 작품 지우기"):
+            _dw = _wmap.get(st.session_state["wid"], {})
+            st.caption("작품 기록과 그 작품의 그림·영상·음성 파일을 저장소에서 모두 지웁니다. 되돌릴 수 없습니다. "
+                       "배우를 다른 작품으로 가져갔다면 그 작품에는 복사본이 있어 그대로 남습니다.")
+            st.markdown(f"<div class='small'><b>{_wlabel(st.session_state['wid'])}</b></div>", unsafe_allow_html=True)
+            _ok = st.checkbox("이 작품을 지웁니다", key=f"del_ok_{st.session_state['wid']}")
+            if st.button("지우기", disabled=not _ok, key="del_go"):
+                with st.spinner("저장소에서 지우는 중…"):
+                    _n = store.delete_work(st.session_state["wid"])
+                st.session_state["wid"] = None
+                st.session_state["del_msg"] = f"작품을 지웠습니다 (파일 {_n}개)."
+                st.rerun()
+    if st.session_state.get("del_msg"):
+        st.success(st.session_state.pop("del_msg"))
     st.markdown("### 연결 상태")
     for k, label in [("OPENAI_API_KEY", "그림 · gpt-image-2"), ("ANTHROPIC_API_KEY", "정리·컷 · Claude"),
                      ("ELEVENLABS_API_KEY", "더빙 · ElevenLabs"), ("REPLICATE_API_TOKEN", "영상 · Replicate")]:
