@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.12.0"
+VERSION = "v1.12.1"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -786,7 +786,7 @@ with st.sidebar:
         st.success(st.session_state.pop("del_msg"))
     st.markdown("### 연결 상태")
     for k, label in [("OPENAI_API_KEY", "그림 · gpt-image-2"), ("ANTHROPIC_API_KEY", "정리·컷 · Claude"),
-                     ("ELEVENLABS_API_KEY", "더빙 · ElevenLabs"), ("REPLICATE_API_TOKEN", "영상 · Replicate")]:
+                     ("ELEVENLABS_API_KEY", "더빙 · ElevenLabs"), ("REPLICATE_API_TOKEN", "영상 · Replicate"), ("MORPHIC_API_KEY", "영상 · Morphic (시험)")]:
         st.markdown(f'<span class="tag {"ok" if KEYS.get(k) else "todo"}">{"연결" if KEYS.get(k) else "없음"}</span>{label}',
                     unsafe_allow_html=True)
     st.markdown(f'<span class="tag {"ok" if store.r2 else "todo"}">{"연결" if store.r2 else "임시"}</span>저장 · {store.kind}',
@@ -2646,6 +2646,25 @@ elif cur == "clip":
         ep_no = st.selectbox("화", ready, index=ready.index(dflt) if dflt in ready else 0, key="clip_ep",
                              format_func=lambda n: f"EP {n}" + (" ✓" if eps_state.get(str(n), {}).get("clip") == "done" else ""))
     cuts = cutter.fix_screens(allcuts[str(ep_no)]["cuts"])   # 화면 글자 컷은 정지 컷 (영상을 만들지 않음)
+    with st.expander("Morphic 연결 시험 (Replicate 교체 준비 · 비용 없음)"):
+        st.markdown("<div class='small'>Streamlit 시크릿에 MORPHIC_API_KEY 를 넣고 누릅니다. 도구 목록과 프로젝트 목록만 읽어 오므로 크레딧이 들지 않습니다. "
+                    "나온 결과를 그대로 복사해 Claude 에게 보내 주시면, 그 응답 모양에 맞춰 영상 연결을 만듭니다.</div>", unsafe_allow_html=True)
+        if st.button("연결 시험", disabled=not KEYS.get("MORPHIC_API_KEY"), key="morphic_test"):
+            from src import morphic
+            with st.spinner("Morphic 에 묻는 중…"):
+                try:
+                    c1_, r1_ = morphic.catalog(KEYS["MORPHIC_API_KEY"])
+                    c2_, r2_ = morphic.call(KEYS["MORPHIC_API_KEY"], "list_projects")
+                    names = [t.get("name") for t in (r1_.get("tools") if isinstance(r1_, dict) else []) or [] if isinstance(t, dict)]
+                    st.session_state["morphic_res"] = {"catalog_status": c1_, "tool_names": names or str(r1_)[:1500],
+                                                       "list_projects_status": c2_, "list_projects": r2_ if isinstance(r2_, dict) else str(r2_)[:1500]}
+                except Exception as ex:
+                    st.session_state["morphic_res"] = {"error": str(ex)[:500]}
+        if st.session_state.get("morphic_res"):
+            _mr = st.session_state["morphic_res"]
+            if _mr.get("catalog_status") == 403 or "direct_api_disabled" in json.dumps(_mr, ensure_ascii=False):
+                st.warning("아직 Direct API 가 이 조직에 켜지지 않았습니다 (403). Morphic 쪽 활성화 회신을 기다리면 됩니다.")
+            st.code(json.dumps(_mr, ensure_ascii=False, indent=1)[:6000], language="json")
     with st.expander("설정 (기본값 그대로 두면 됩니다)"):
         mode = st.selectbox("화질", ["pro", "standard"], format_func=lambda m: {"standard": "720p (시험용)", "pro": "1080p (기본 · 4K 업스케일 대비)"}[m],
                             help="720p로 시험한 테이크를 1080p로 다시 만들면 다른 움직임이 나옵니다. 본편은 처음부터 1080p로 만듭니다.")
