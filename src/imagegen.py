@@ -92,7 +92,9 @@ MASTER_VIEWS = [  # (슬롯, 이름, 비율, ChatGPT 문장)
     ("full", "전신 정면", "9:16", "Full-body front view from the top of the head to the bare feet, standing straight, arms relaxed at the sides, space above the head and below the feet."),
     ("side", "측면", "9:16", "Full-body side profile facing the left edge of the frame: head, shoulders, chest and hips all turned together 90 degrees, no twist at the neck, standing straight."),
     ("back", "뒷모습", "9:16", "Full-body back view from directly behind, the back of the hair clearly visible, the face not visible."),
+    ("emo", "감정 클로즈업", "3:4", "Emotional close-up from the forehead to the chin, facing the camera, {emo}."),
 ]
+EMO_DEFAULT = "eyes glistening with held-back tears, jaw clenched, lips pressed tightly together"   # 인물별 표정이 없을 때
 def sex_of(prompt: str) -> str:
     return "m" if re.search(r"\b(man|male|boy|gentleman)\b", prompt, re.I) and not re.search(r"\b(woman|female|girl|lady)\b", prompt, re.I) else "f"
 
@@ -109,6 +111,7 @@ MASTER_SAME = ("The same person as the reference image: identical face, hairstyl
                "sleeveless top and shorts, barefoot. Neutral relaxed expression. ")
 MASTER_GEN = {   # 엔진이 마스터 시트를 만들 때 (상반신 정면 = 확정 그림을 기준으로)
     "head": ("헤드샷", "3:4", MASTER_SAME + "Close-up headshot from the top of the head to the collarbones, facing the camera directly."),
+    "emo": ("감정 클로즈업", "3:4", MASTER_SAME + "Emotional close-up from the forehead to the chin, facing the camera, {emo}."),
     "side": ("측면", "9:16", MASTER_SAME + "Full-body side profile facing the left edge of the frame: head, shoulders, chest and hips all "
              "turned together 90 degrees, no twist at the neck, standing straight, space above the head and below the feet."),
     "full": ("전신", "9:16", MASTER_SAME + "Full-body front view from the top of the head to the bare feet, standing straight, arms relaxed "

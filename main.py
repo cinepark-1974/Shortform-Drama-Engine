@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.11.0"
+VERSION = "v1.12.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -1304,7 +1304,8 @@ elif cur == "cast":
             def one(v):
                 try:
                     if _master:
-                        return imagegen.edit(KEYS["OPENAI_API_KEY"], _gen[v][2] + " " + imagegen.master_prompt(desc), [("front.jpg", front)],
+                        return imagegen.edit(KEYS["OPENAI_API_KEY"], _gen[v][2].replace("{emo}", info.get("emo_en") or imagegen.EMO_DEFAULT)
+                                             + " " + imagegen.master_prompt(desc), [("front.jpg", front)],
                                              _gen[v][1], quality, style="sheet", model=KEYS.get("IMAGE_MODEL", ""))
                     return imagegen.edit(KEYS["OPENAI_API_KEY"], imagegen.VIEWS[v][2] + " " + desc, [("front.jpg", front)],
                                          imagegen.VIEWS[v][1], quality, style="sheet", model=KEYS.get("IMAGE_MODEL", ""))
@@ -1331,7 +1332,14 @@ elif cur == "cast":
             st.rerun()
         _slots = [("front", "정면 (확정)")] + [(k, imagegen.VIEWS[k][0]) for k in imagegen.VIEWS]
         if work.get("master_mode") and "__" not in c:     # 캐릭터 마스터: 헤드샷 칸 추가, 3/4 칸은 측면도 받음
-            _slots = [("front", "상반신 정면 (확정)"), ("head", "헤드샷")] + [(k, "측면·3/4" if k == "side" else imagegen.VIEWS[k][0]) for k in imagegen.VIEWS]
+            _slots = [("front", "상반신 정면 (확정)"), ("head", "헤드샷")] + [(k, "측면·3/4" if k == "side" else imagegen.VIEWS[k][0]) for k in imagegen.VIEWS] \
+                + [("emo", "감정 클로즈업")]
+        if _master:                                    # 감정 클로즈업: 표정을 지어도 얼굴이 무너지지 않는지 보는 칸 (스틸 기준 그림으로는 쓰지 않음)
+            _emo = st.text_input("감정 클로즈업 표정 (영어, 확정형 한 줄)", value=info.get("emo_en") or imagegen.EMO_DEFAULT, key=f"emo_{c}",
+                                 help="예: a cold sneer with one corner of the mouth raised, eyes narrowed. 이 표정에서도 정면과 같은 사람이어야 합격입니다.")
+            if _emo.strip() and _emo.strip() != (info.get("emo_en") or imagegen.EMO_DEFAULT):
+                info["emo_en"] = _emo.strip()
+                save(work)
         cols = st.columns(len(_slots))
         for i, (v, lab) in enumerate(_slots):
             with cols[i]:
@@ -1365,14 +1373,15 @@ elif cur == "cast":
 
     def master_upload(c, info):
         """캐릭터 마스터 세트(상반신·헤드샷·전신·측면·뒷모습)를 한 번에 올린다. 파일 이름으로 칸을 짐작하고, 칸은 바꿀 수 있다."""
-        slots = [("front", "상반신 정면 (확정)"), ("head", "헤드샷"), ("full", "전신"), ("side", "측면·3/4"), ("back", "뒷모습"), ("skip", "올리지 않음")]
-        guess_rules = [("head", r"헤드|head|얼굴|face|클로즈"), ("side", r"측면|옆|side|profile|3_?4"), ("back", r"뒷|back|rear"),
+        slots = [("front", "상반신 정면 (확정)"), ("head", "헤드샷"), ("full", "전신"), ("side", "측면·3/4"), ("back", "뒷모습"),
+                 ("emo", "감정 클로즈업"), ("skip", "올리지 않음")]
+        guess_rules = [("emo", r"감정|표정|emo"), ("head", r"헤드|head|얼굴|face|클로즈"), ("side", r"측면|옆|side|profile|3_?4"), ("back", r"뒷|back|rear"),
                        ("full", r"전신|full|body|몸"), ("front", r"상반신|정면|front|upper|bust")]
         with st.expander("마스터 세트 한 번에 올리기 (여러 장)", expanded=not info.get("pick")):
             ups = st.file_uploader("그림 여러 장을 한꺼번에 끌어다 놓으세요", type=["png", "jpg", "jpeg", "webp"],
                                    accept_multiple_files=True, key=f"mu_{c}_{info.get('mu_n', 0)}")
             if not ups:
-                st.caption("파일 이름에 ‘상반신·헤드샷·전신·측면·뒷모습’이 들어 있으면 칸을 자동으로 맞춥니다.")
+                st.caption("파일 이름에 ‘상반신·헤드샷·전신·측면·뒷모습·감정’이 들어 있으면 칸을 자동으로 맞춥니다.")
                 return
             from io import BytesIO
             from PIL import Image
@@ -1769,9 +1778,10 @@ elif cur == "cast":
                     if work.get("master_mode") and _pe and not info.get("extra"):
                         _sex = "m" if re.search(r"\b(man|male|boy|gentleman)\b", _pe, re.I) and not re.search(r"\b(woman|female|girl)\b", _pe, re.I) else "f"
                         _mp = _pe + f" Wardrobe for this character master: {imagegen.MASTER_WEAR[_sex]}, replacing any clothing described above. No accessories."
-                        st.markdown("<div class='small'>캐릭터 마스터: 몸과 얼굴만 고정하는 기본복 그림입니다. 아래 5장을 만들어, 상반신 정면은 ‘직접 올리기’에, "
-                                    "나머지는 캐스팅 시트 칸(헤드샷·전신·측면·뒷모습)에 올리세요. 옷은 의상 설계의 룩으로 화마다 입힙니다.</div>", unsafe_allow_html=True)
+                        st.markdown("<div class='small'>캐릭터 마스터: 몸과 얼굴만 고정하는 기본복 그림입니다. 아래 6장을 만들어 ‘마스터 세트 한 번에 올리기’에 함께 올리세요. "
+                                    "감정 클로즈업은 표정을 지어도 같은 얼굴인지 보는 검수용입니다. 옷은 의상 설계의 룩으로 화마다 입힙니다.</div>", unsafe_allow_html=True)
                         for slot, lab, asp, txt in imagegen.MASTER_VIEWS:
+                            txt = txt.replace("{emo}", info.get("emo_en") or imagegen.EMO_DEFAULT)
                             st.markdown(f"**{lab} ({asp})**" + ("" if slot == "front" else " · 상반신 정면 그림을 첨부하고"))
                             if slot == "front":
                                 st.code(imagegen.clean_banned(imagegen.chatgpt_prompt(_mp + " " + txt, "ref", asp)), language=None, wrap_lines=True)
@@ -2934,15 +2944,31 @@ elif cur == "clip":
                 after_conv()
                 st.rerun()
         else:
-            label = f"① EP {ep_no} 영상 만들기 ({len(missing)}컷)" if missing else f"EP {ep_no} 영상 완료 · {len(moving)}컷"
+            # 비용 승인: 이 화에서 처음 만드는 영상이면 첫 컷 하나만 먼저 만들고, 감독님이 보고 승인해야 나머지를 만든다
+            _es = eps_state.setdefault(str(ep_no), {})
+            _fresh = not any(rec.get(c["id"], {}).get("key") for c in moving)
+            _gate = bool(missing) and not _es.get("first_ok")
+            targets = missing[:1] if (_gate and _fresh) else missing
+            if not missing:
+                label = f"EP {ep_no} 영상 완료 · {len(moving)}컷"
+            elif _gate and _fresh:
+                label = f"① 첫 컷 하나만 먼저 만들기 ({missing[0]['id']} · {videogen.clip_seconds(missing[0].get('clip_sec') or missing[0]['dur'])}초)"
+            elif _gate:
+                label = f"② 첫 컷 확인함 · 나머지 {len(missing)}컷 만들기"
+            else:
+                label = f"① EP {ep_no} 영상 만들기 ({len(missing)}컷)"
             pressed = st.button(label, type="primary" if missing else "secondary", disabled=not (TOKEN and missing))
-            if (pressed or auto_make or chain_here) and TOKEN and missing:
-                with st.status(f"EP {ep_no} 영상 {len(missing)}개 생성 시작…") as box:
+            if _gate and not _fresh:
+                st.caption("아래 첫 컷 영상을 보고 얼굴·옷·움직임이 맞으면 누릅니다. 틀렸으면 그 컷의 '다시 만들기'나 04 콘티 그림에서 고칩니다.")
+            if (pressed or ((auto_make or chain_here) and not (_gate and _fresh))) and TOKEN and missing:
+                if _gate and not _fresh:
+                    _es["first_ok"] = True
+                with st.status(f"EP {ep_no} 영상 {len(targets)}개 생성 시작…") as box:
                     jobs = launch([(c, rec[c["id"]].get("prompt") if rec.get(c["id"], {}).get("rescan_bad") and rec[c["id"]].get("prompt")
-                                    else cutter.video_prompt(c, castdesc)) for c in missing])
+                                    else cutter.video_prompt(c, castdesc)) for c in targets])
                     if jobs:
                         collect(jobs, box)
-                    for c in missing:                        # 만들지 못한 컷에 표시가 남아 자동 고치기가 끝없이 돌지 않게
+                    for c in targets:                        # 만들지 못한 컷에 표시가 남아 자동 고치기가 끝없이 돌지 않게
                         rec.get(c["id"], {}).pop("redo", None)
                     finish()
                     save(work)
@@ -2957,6 +2983,18 @@ elif cur == "clip":
                 jump("edit", ep_no)
     sec_all = sum(videogen.clip_seconds(c.get("clip_sec") or c["dur"]) for c in moving)
     sec_todo = sum(videogen.clip_seconds(c.get("clip_sec") or c["dur"]) for c in missing)
+    with st.expander(f"예상 비용 · 이번에 만들 분량 {len(missing)}컷 · {sec_todo}초", expanded=bool(missing)):
+        _p_new = st.number_input("영상 1초 단가 (USD · Replicate 요금표의 값을 넣으세요)", min_value=0.0, value=float(work.get("price_per_sec") or 0.0),
+                                 step=0.01, format="%.3f", key="price_box",
+                                 help="말 없는 컷과 말하는 컷의 모델 요금이 다르면 더 비싼 쪽을 넣으면 넉넉하게 잡힙니다.")
+        if _p_new != float(work.get("price_per_sec") or 0.0):
+            work["price_per_sec"] = _p_new
+            save(work)
+        if _p_new:
+            st.markdown(f"이번 분량 **약 ${sec_todo * _p_new:,.2f}** · 이 화 전체 약 ${sec_all * _p_new:,.2f} · "
+                        f"100화 기준 약 ${sec_all * _p_new * 100:,.0f} (이 화와 같은 분량이라고 칠 때)")
+        else:
+            st.caption("단가를 넣으면 이번 분량·이 화·100화 기준 예상 비용을 계산합니다. 엔진은 요금표를 알지 못해 값을 넣지 않았습니다.")
     n_lip = sum(1 for c in moving if lip(c))
     st.caption(f"확정 스틸을 첫 장면으로 씁니다. 영상 {len(moving)}컷 · 합계 {sec_all}초 (이번에 만들 분량 {len(missing)}컷 · {sec_todo}초), 초 단위로 과금됩니다. "
                f"말이 없는 컷은 {VMODEL}, 말하는 컷 {n_lip}개는 스틸과 더빙 음성으로 입이 맞는 영상을 만듭니다. "
@@ -2966,6 +3004,10 @@ elif cur == "clip":
     ep_steps(work, ep_no, "clip")
     if running:
         guide(f"<b>① 진행 중인 영상 결과 불러오기 ({len(running)}컷)</b> — 만들던 영상을 받아 와서 검수합니다.")
+    elif missing and not eps_state.get(str(ep_no), {}).get("first_ok") and not any(rec.get(c["id"], {}).get("key") for c in moving):
+        guide(f"<b>① 첫 컷 하나만 먼저 만들기</b> — 이 화에서 처음 만드는 영상입니다. 한 컷으로 얼굴·옷·움직임을 확인한 뒤 나머지 {len(missing) - 1}컷을 만듭니다.")
+    elif missing and not eps_state.get(str(ep_no), {}).get("first_ok"):
+        guide(f"<b>② 첫 컷 확인함 · 나머지 {len(missing)}컷 만들기</b> — 첫 컷이 맞으면 누릅니다. 예상 비용은 위 '예상 비용'에 있습니다.")
     elif missing:
         guide(f"<b>① EP {ep_no} 영상 만들기 ({len(missing)}컷 · {sec_todo}초 분량)</b> — 말 없는 컷과 말하는 컷을 알아서 나눠 만들고 자동으로 검수합니다 (10~20분).")
     elif waiting:
