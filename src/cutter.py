@@ -918,7 +918,7 @@ def video_prompt(c: dict, cast: dict) -> str:
           "movement and blinking. Everybody else keeps the mouth closed. No sound is needed." if talk else
           "Any voice is added in editing: nobody in frame moves their lips, mouths stay closed." if c["dialogue"] else "")
     mv = {"still": "Almost no motion: only a slow camera move on the still image.",
-          "move": f"One simple, clearly visible body movement as described, starting in the first second and completed within {c['dur']} seconds; "
+          "move": f"One simple, clearly visible body movement as described, starting in the first second and completed within {c['dur']} seconds; " +
                   ("nothing else changes." if TONE == "youth" else "the background stays steady.") + ("" if talk else " Mouth closed."),
           "video": "Full natural acting motion as described, starting in the first second and continuing through the clip."}[c["motion"]]
     if c.get("motion0") == "still" and c.get("chars"):      # 정지 컷으로 짜였던 컷: 살아 있는 촬영 화면처럼
@@ -934,7 +934,7 @@ def video_prompt(c: dict, cast: dict) -> str:
               "no interface and no light appear on it.") if c.get("screen_text") else "",
              "Keep the face, hair and clothing of the first frame unchanged for the whole clip; no new people enter the frame.",
              f"Duration: {clip_seconds(c.get('clip_sec') or c['dur'])} seconds. " + (
-                 "Normal speed, no slow motion. Only one thing moves; the background breathes: sheer curtains sway and leaves outside "
-                 "the window move. Bright airy light as in the first frame, no text on screen." if TONE == "youth" else
+                 "Normal speed, no slow motion. The small natural movement already in the place keeps going in the background "
+                 "(air in the curtains, leaves, rain, flame). Light and color stay exactly as in the first frame, no text on screen." if TONE == "youth" else
                  "Photoreal, natural light, no text on screen.")]
     return " ".join(x for x in parts if x)
