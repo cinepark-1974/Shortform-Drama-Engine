@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.14.0"
+VERSION = "v1.14.1"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -2822,6 +2822,23 @@ elif cur == "still":
                             set_pick(cell, k)
                             finish()
                             st.rerun()
+            upc = st.file_uploader(f"{c['id']} 그림 직접 올리기", type=["png", "jpg", "jpeg", "webp"], key=f"sup_{c['id']}",
+                                   help="에이전트·ChatGPT에서 만든 이 컷 그림을 올리면 바로 이 컷의 확정 그림이 됩니다 (청춘영화 톤 점검에서도 새 그림으로 셉니다).")
+            if upc is not None and not st.session_state.get(f"done_{upc.file_id}"):
+                from io import BytesIO
+                from PIL import Image
+                im = Image.open(BytesIO(upc.getvalue())).convert("RGB")
+                im.thumbnail((2048, 2048))
+                buf = BytesIO()
+                im.save(buf, "JPEG", quality=92)
+                k = f"works/{work['id']}/still/ep{ep_no:03d}/{c['id']}_up{uuid.uuid4().hex[:6]}.jpg"
+                store.put_bytes(k, buf.getvalue(), "image/jpeg")
+                cell = rec.setdefault(c["id"], {})
+                cell.setdefault("cands", []).append(k)
+                set_pick(cell, k)
+                st.session_state[f"done_{upc.file_id}"] = True
+                finish()
+                st.rerun()
             with st.expander("지시문 · 다시 만들기"):
                 base_p = cell.get("prompt") or cutter.still_prompt(c, castdesc, locdesc, [n for n, _ in refs], propdesc, look_text(work, c), set(set_loc(work)), prop_texts(work))
                 if cell.get("prompt") and st.button("지시문 새로 쓰기 (지금 규칙·소품·기준 그림으로)", key=f"snew_{c['id']}",
@@ -2831,6 +2848,8 @@ elif cur == "still":
                     save(work)
                     st.rerun()
                 p2 = st.text_area("지시문", base_p, key=f"sp_{c['id']}", height=160, label_visibility="collapsed")
+                st.caption(f"에이전트·ChatGPT용 전체 지시문 — 기준 그림을 이 순서로 함께 넣습니다: {', '.join(n for n, _ in refs) or '없음'}")
+                st.code(imagegen.chatgpt_prompt(p2, "cut", "9:16"), language=None, wrap_lines=True)
                 bad = imagegen.banned_in(p2)
                 if bad:
                     st.markdown(f'<span class="tag fix">금지어</span> {" · ".join(bad)}', unsafe_allow_html=True)
