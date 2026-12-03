@@ -17,6 +17,8 @@ import json
 import math
 import re
 
+TONE = "default"          # main 이 작품을 열 때 정한다. "youth" = 청춘영화 톤 (영상 문법 가이드 9장)
+
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
 SIZES = ["ECU", "CU", "MCU", "MS", "MLS", "WS", "INSERT", "2-SHOT", "OTS"]
@@ -931,5 +933,8 @@ def video_prompt(c: dict, cast: dict) -> str:
              ("Every phone screen and monitor screen stays a plain black glass surface for the whole clip; no characters, no icons, "
               "no interface and no light appear on it.") if c.get("screen_text") else "",
              "Keep the face, hair and clothing of the first frame unchanged for the whole clip; no new people enter the frame.",
-             f"Duration: {clip_seconds(c.get('clip_sec') or c['dur'])} seconds. Photoreal, natural light, no text on screen."]
+             f"Duration: {clip_seconds(c.get('clip_sec') or c['dur'])} seconds. " + (
+                 "Normal speed, no slow motion. Only one thing moves; the background breathes: sheer curtains sway and leaves outside "
+                 "the window move. Bright airy light as in the first frame, no text on screen." if TONE == "youth" else
+                 "Photoreal, natural light, no text on screen.")]
     return " ".join(x for x in parts if x)

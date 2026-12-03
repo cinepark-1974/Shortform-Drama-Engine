@@ -71,6 +71,35 @@ STYLES = {
               "Soft warm off-white seamless studio background, soft warm diffused studio light with gentle shadows, "
               "85mm lens, natural optical rendering, fine photographic grain, natural color grading." + NO_WEAR + NEG),
 }
+# 작품 화면 톤 (2026-12-03 Mr. MOON 「형님 손에 죽고 눈을 떴더니」 영상 문법 가이드): 화면은 일본·대만 청춘영화처럼 맑게, 이야기는 막장.
+# work["tone"] == "youth" 이면 스틸(cut)·장소(location) 그림이 아래 문장으로 바뀐다. main 이 작품을 열 때 TONE 을 정한다.
+TONE = "default"
+YOUTH_LIGHT = ("Light comes only from sources that exist in this place: by day, soft natural daylight through sheer curtains, "
+               "overexposed by half a stop, airy, with backlight catching the edge of the hair; at night, the warm practical lamps "
+               "in the frame; an underground garage, its fluorescent tubes; a rainy road, its single street lamp; a fire, its flames. "
+               "Threatening moments stay bright. ")
+YOUTH_LOOK = ("Pale pastel palette, low saturation, lifted blacks, soft highlight bloom on windows, white walls and hair edges only, "
+              "fine film grain like Kodak Portra 400, matte surfaces. ")
+YOUTH_NEG = (" No glossy skin, no HDR, no lens flare, no light rays, no bokeh balls, no dark moody grading, no teal-orange grading, "
+             "no oversized heads.")
+STYLES["cut_youth"] = (
+    "A still frame from a Japanese-style youth film, shot on location in Seoul, an unposed moment. " + SKIN,
+    " " + YOUTH_LIGHT + YOUTH_LOOK + "Natural skin texture with visible pores and fine peach fuzz. "
+    "Realistic adult proportions: head height one-eighth of body height, head width one-third of shoulder width. "
+    "Keep the top 15% and the bottom 20% of the frame free of faces and hands for subtitles." + NO_WEAR + NEG + YOUTH_NEG)
+STYLES["location_youth"] = (
+    "A wide photograph of an empty location in Seoul for a Japanese-style youth film, nobody in frame. ",
+    " " + YOUTH_LIGHT + YOUTH_LOOK + "Lived-in details, eye-level camera." + NEG + YOUTH_NEG)
+YOUTH_BANNED = ["cinematic", "epic", "dramatic lighting", "moody", "dark", "photorealistic", "hyper-realistic", "ultra-detailed",
+                "8k", "hdr", "masterpiece", "glossy", "glistening", "sparkling", "bokeh", "lens flare", "god rays", "volumetric light"]
+
+
+def _style(style: str) -> str:
+    if TONE == "youth" and style in ("cut", "location"):
+        return style + "_youth"
+    return style
+
+
 # 캐스팅 시트 (「3 Minutes」 4장 세트 방식): 정면 = 확정 그림, 나머지 3장은 정면을 기준 그림으로 생성.
 SAME = ("The same person as the reference image: identical face, hairstyle, bangs, hair color and clothing. "
         "Neutral relaxed expression. ")
@@ -148,14 +177,20 @@ def clean_banned(text: str) -> str:
 
 def chatgpt_prompt(prompt: str, style: str = "ref", aspect: str = "3:4") -> str:
     """ChatGPT(이미지 생성)에 그대로 붙여 넣을 전체 지시문: 엔진이 쓰는 머리·꼬리 문장 + 인물 문장 + 비율."""
+    style = _style(style)
     head, tail = STYLES.get(style, STYLES["ref"])
     body = soften(prompt) if style in ("ref", "sheet") else prompt
-    return f"Create one photorealistic image, vertical {aspect} aspect ratio. " + head + body + tail
+    lead = "Create one image" if style.endswith("_youth") else "Create one photorealistic image"
+    return f"{lead}, vertical {aspect} aspect ratio. " + head + body + tail
 
 
 def banned_in(text: str) -> list[str]:
     t = f" {text} "
-    return [f"'{w.strip()}' → {why}" for w, why in BANNED if w in t]
+    out = [f"'{w.strip()}' → {why}" for w, why in BANNED if w in t]
+    if TONE == "youth":                                # 청춘영화 톤에서 쓰지 않는 말 (영상 문법 가이드 8장)
+        tl = t.lower()
+        out += [f"'{w}' → 청춘영화 톤에서 쓰지 않는 말" for w in YOUTH_BANNED if re.search(r"\b" + re.escape(w) + r"\b", tl)]
+    return out
 
 
 # 인물 기준 그림이 '조폭'처럼 나오는 문제 (2026-11-19 Mr. MOON): 회색 배경 + 어두운 정장 + 무표정 직시 + 날카로운 눈매가 겹치면
@@ -184,6 +219,7 @@ def generate(key: str, prompt: str, aspect: str = "9:16", quality: str = "medium
              style: str = "cut") -> bytes:
     """그림 한 장 → JPG 바이트. style: ref(인물 기준) / location(장소 마스터) / cut(스틸 컷)."""
     from PIL import Image
+    style = _style(style)
     head, tail = STYLES.get(style, STYLES["cut"])
     if style in ("ref", "sheet"):
         prompt = soften(prompt)
@@ -235,6 +271,7 @@ def edit(key: str, prompt: str, refs: list[tuple[str, bytes]], aspect: str = "9:
     if not refs:
         return generate(key, prompt, aspect, quality, style=style)
     from openai import OpenAI
+    style = _style(style)
     head, tail = STYLES.get(style, STYLES["cut"])
     if style in ("ref", "sheet"):
         prompt = soften(prompt)

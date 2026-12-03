@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.12.1"
+VERSION = "v1.13.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -770,6 +770,16 @@ with st.sidebar:
                         st.session_state["wid"] = _n["id"]
                         st.rerun()
     if st.session_state.get("wid"):
+        _tw = store.load_work(st.session_state["wid"]) or {}
+        _tones = {"default": "기본 (드라마 실사)", "youth": "청춘영화 톤 (맑고 밝게 · 막장은 이야기로)"}
+        _t = st.selectbox("작품 화면 톤", list(_tones), index=list(_tones).index(_tw.get("tone", "default")),
+                          format_func=_tones.get, key=f"tone_{st.session_state['wid']}",
+                          help="04 콘티 그림·장소 그림·06 영상 지시문의 빛과 색을 정합니다. 청춘영화 톤은 '영상 문법 가이드'(창가 자연광, 맑은 파스텔, 필름 그레인, 자막 여백, 슬로모션 금지)를 따릅니다. 이미 만든 그림은 바뀌지 않습니다.")
+        if _t != _tw.get("tone", "default") and _tw:
+            _tw["tone"] = _t
+            store.save_work(_tw)
+            st.rerun()
+    if st.session_state.get("wid"):
         with st.expander("이 작품 지우기"):
             _dw = _wmap.get(st.session_state["wid"], {})
             st.caption("작품 기록과 그 작품의 그림·영상·음성 파일을 저장소에서 모두 지웁니다. 되돌릴 수 없습니다. "
@@ -800,6 +810,7 @@ with st.sidebar:
     MODEL = KEYS.get("CLAUDE_MODEL", "")
 
 work = store.load_work(st.session_state["wid"]) if st.session_state.get("wid") else None
+imagegen.TONE = cutter.TONE = (work or {}).get("tone", "default")   # 작품 화면 톤: 스틸·장소·영상 지시문에 적용
 
 
 def apply_setup(work: dict) -> list[str]:
