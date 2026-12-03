@@ -919,7 +919,7 @@ def video_prompt(c: dict, cast: dict) -> str:
           "Any voice is added in editing: nobody in frame moves their lips, mouths stay closed." if c["dialogue"] else "")
     mv = {"still": "Almost no motion: only a slow camera move on the still image.",
           "move": f"One simple, clearly visible body movement as described, starting in the first second and completed within {c['dur']} seconds; "
-                  "the background stays steady." + ("" if talk else " Mouth closed."),
+                  ("nothing else changes." if TONE == "youth" else "the background stays steady.") + ("" if talk else " Mouth closed."),
           "video": "Full natural acting motion as described, starting in the first second and continuing through the clip."}[c["motion"]]
     if c.get("motion0") == "still" and c.get("chars"):      # 정지 컷으로 짜였던 컷: 살아 있는 촬영 화면처럼
         mv += " This is a live film take, not a frozen photo: the people breathe, blink and shift their weight slightly; hair and fabric move a little."
