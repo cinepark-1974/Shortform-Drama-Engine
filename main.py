@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.13.1"
+VERSION = "v1.14.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -811,6 +811,90 @@ with st.sidebar:
 
 work = store.load_work(st.session_state["wid"]) if st.session_state.get("wid") else None
 imagegen.TONE = cutter.TONE = (work or {}).get("tone", "default")   # 작품 화면 톤: 스틸·장소·영상 지시문에 적용
+
+# ───────── 청춘영화 톤 점검 (영상 문법 가이드) ─────────
+# 톤을 바꾼 뒤 새로 만든 장소·스틸 그림의 저장 위치를 work["tone_keys"] 에 남긴다. 여기 없는 확정 그림 = 예전 톤 그림.
+_put_plain = store.put_bytes
+
+
+def _put_tone(key, data, content_type="application/octet-stream"):
+    r = _put_plain(key, data, content_type)
+    if work and work.get("tone") == "youth" and key.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) and ("/loc/" in key or "/still/" in key):
+        tk = work.setdefault("tone_keys", [])
+        if key not in tk:
+            tk.append(key)
+    return r
+
+
+store.put_bytes = _put_tone
+TONE_PRICE = {"high": 0.165, "medium": 0.041}          # 그림 1장 (세로 기준, 사이드바 안내와 같은 값)
+_CURTAIN = re.compile(r"\b(?:thick|heavy|blackout|dark|velvet)(?:[ ,]+\w+){0,2}? (?:drapes? curtains?|curtains?|drapes?)\b(?: (?:on|over|across) the windows?)?(?: (?:drawn |pulled )?(?:closed|shut))?", re.I)
+CURTAIN_OPEN = "thick curtains drawn fully open to the sides, with sheer white curtains over the glass"
+
+
+def tone_prompt_issues(p: str) -> list[str]:
+    """장소 지시문에서 청춘영화 톤과 어긋나는 말: 창빛을 막는 커튼, 가이드 8장의 금지어."""
+    out = []
+    if _CURTAIN.search(p or "") and "drawn fully open" not in (p or ""):
+        out.append("창빛을 막는 커튼")
+    out += imagegen.youth_words(p or "")
+    return out
+
+
+# 비용 없이 지워도 뜻이 안 바뀌는 말만 자동으로 지운다. dark·glossy 같은 말은 물건 묘사(dark walnut)일 수 있어 사람이 고친다.
+TONE_AUTO_DROP = ["cinematic", "epic", "dramatic lighting", "moody", "photorealistic", "hyper-realistic", "ultra-detailed", "8k", "hdr",
+                  "masterpiece", "bokeh", "lens flare", "god rays", "volumetric light", "dark lighting", "dark mood", "dark grading",
+                  "dark atmosphere", "dark and moody", "low-key lighting"]
+
+
+def tone_fix_prompt(p: str) -> str:
+    """비용 없이 고칠 수 있는 것만 고친다: 두꺼운 커튼 → 걷힌 두꺼운 커튼 + 얇은 흰 커튼, 금지어 삭제."""
+    if "drawn fully open" not in p:
+        p = _CURTAIN.sub(lambda mt: CURTAIN_OPEN[0].upper() + CURTAIN_OPEN[1:]
+                         if mt.group(0)[0].isupper() and (mt.start() == 0 or p[:mt.start()].rstrip().endswith(".")) else CURTAIN_OPEN, p)
+    for w in TONE_AUTO_DROP:
+        p = re.sub(r"\s*\b" + re.escape(w) + r"\b(?!-),?", "", p, flags=re.I)
+    return re.sub(r"\s{2,}", " ", p).strip()
+
+
+def tone_items(work: dict, ep_no: int) -> list[dict]:
+    """이 화 영상 전에 청춘영화 톤으로 다시 만들 것. 장소 마스터 → 장소 시점 → 이 화 스틸 순서.
+    pending = 확정 그림이 톤을 바꾸기 전 그림이고, 사람이 '그대로 통과'로 표시하지 않은 것."""
+    if work.get("tone") != "youth":
+        return []
+    new = set(work.get("tone_keys", []))
+    cuts = (work.get("cuts", {}).get(str(ep_no)) or {}).get("cuts", [])
+    locs = work.get("loc", {})
+    out, seen = [], set()
+
+    def old(info):
+        pk = info.get("pick")
+        return bool(pk) and pk not in new and info.get("tone_pass") != pk
+
+    for c in cuts:
+        lid = c.get("loc") or ""
+        if lid and lid not in seen and lid in locs:
+            seen.add(lid)
+            info = locs[lid]
+            out.append({"kind": "master", "id": f"M:{lid}", "label": f"{lid} 장소 마스터", "info": info, "lid": lid,
+                        "pending": old(info), "issues": tone_prompt_issues(info.get("prompt_en", "")), "path": f"loc/{slug(lid)}"})
+        vn = c.get("view") or ""
+        if lid in locs and vn and f"{lid}/{vn}" not in seen and vn in locs[lid].get("views", {}):
+            seen.add(f"{lid}/{vn}")
+            vi = locs[lid]["views"][vn]
+            m_ok = not old(locs[lid])
+            out.append({"kind": "view", "id": f"V:{lid}/{vn}", "label": f"{lid} 시점 · {vn}", "info": vi, "lid": lid,
+                        "pending": old(vi), "issues": tone_prompt_issues(vi.get("prompt_en", "")),
+                        "blocked": "" if m_ok else "마스터를 먼저 새로 확정", "path": f"loc/{slug(lid + '__' + vn)}"})
+    rec = work.get("stills", {}).get(str(ep_no), {})
+    for c in cuts:
+        cell = rec.get(c["id"], {})
+        if cell.get("pick"):
+            out.append({"kind": "still", "id": f"S:{c['id']}", "label": f"컷 {c['id']}", "info": cell, "cut": c,
+                        "pending": old(cell), "issues": []})
+    return out
+
+
 
 
 def apply_setup(work: dict) -> list[str]:
@@ -2422,10 +2506,143 @@ elif cur == "still":
         e_s["still_qc"] = sum(1 for c in cs if qc_bad(rc.get(c["id"], {})))
         save(work)
 
+    # ── 청춘영화 톤 점검: 예전 톤으로 만든 장소·스틸을 체크해서 다시 만든다. 끝나야 06 영상이 열린다. ──
+    t_items = tone_items(work, ep_no)
+    t_pend = [it for it in t_items if it["pending"]]
+    t_loc_pend = [it for it in t_pend if it["kind"] != "still"]
+    t_fixable = [it for it in t_items if it["kind"] != "still" and it["issues"]]
+    if t_items:
+        with st.expander(f"청춘영화 톤 점검 · EP {ep_no} · 다시 만들 것 {len(t_pend)}개" + (" (끝나야 06 영상이 열립니다)" if t_pend else " · 완료"),
+                         expanded=bool(t_pend or t_fixable)):
+            st.caption("영상 문법 가이드 기준입니다. 톤을 바꾸기 전에 확정한 그림은 '다시 만들 것'으로 표시됩니다. "
+                       "순서: ① 장소 지시문 고치기(비용 없음) → ② 장소 마스터 → ③ 장소 시점 → ④ 이 화 스틸. "
+                       "다시 만들 필요가 없는 그림은 체크를 풀고 '그대로 통과'를 누릅니다.")
+            if t_fixable:
+                st.markdown(f"<span class='tag fix'>장소 지시문 {len(t_fixable)}개</span> <span class='small'>"
+                            + " · ".join(f"{it['label']}: {', '.join(it['issues'])}" for it in t_fixable) + "</span>", unsafe_allow_html=True)
+                if st.button(f"① 장소 지시문 고치기 ({len(t_fixable)}개 · 비용 없음)", key=f"tone_fixp_{ep_no}",
+                             help="두꺼운 커튼은 '양옆으로 걷힌 두꺼운 커튼 + 창의 얇은 흰 커튼'으로 바꾸고, cinematic·moody 같은 화면 꾸밈말은 지웁니다. dark·glossy 처럼 물건 묘사일 수 있는 말은 그대로 두니 02 캐스팅의 장소 칸에서 직접 고칩니다. 그림은 그대로입니다."):
+                    for it in t_fixable:
+                        it["info"]["prompt_en"] = tone_fix_prompt(it["info"].get("prompt_en", ""))
+                    save(work)
+                    st.rerun()
+            groups = [("master", "② 장소 마스터"), ("view", "③ 장소 시점"), ("still", f"④ EP {ep_no} 스틸")]
+            chosen = []
+            for kind, title in groups:
+                rows = [it for it in t_items if it["kind"] == kind]
+                if not rows:
+                    continue
+                n_p = sum(1 for it in rows if it["pending"])
+                st.markdown(f"**{title}** · 다시 만들 것 {n_p} / {len(rows)}")
+                cols = st.columns(4)
+                for i, it in enumerate(rows):
+                    with cols[i % 4]:
+                        data = img_bytes(it["info"]["pick"]) if it["info"].get("pick") else None
+                        if data:
+                            st.image(data, width="stretch")
+                        if not it["pending"]:
+                            st.markdown(f"<span class='tag ok'>톤 맞음</span> <span class='small'>{it['label']}</span>", unsafe_allow_html=True)
+                            continue
+                        if it.get("blocked"):
+                            st.markdown(f"<span class='tag todo'>{it['blocked']}</span> <span class='small'>{it['label']}</span>", unsafe_allow_html=True)
+                            continue
+                        if st.checkbox(f"{it['label']} 다시 만들기", value=True, key=f"tone_ck_{ep_no}_{it['id']}"):
+                            chosen.append(it)
+                        new_c = [k for k in it["info"].get("cands", []) if k in set(work.get("tone_keys", [])) and k != it["info"].get("pick")]
+                        if new_c and it["kind"] != "still":       # 새로 만든 장소 후보: 여기서 바로 확정
+                            st.caption("새 후보 — 마음에 드는 것을 확정합니다")
+                            for k in new_c[-2:]:
+                                d_ = img_bytes(k)
+                                if d_:
+                                    st.image(d_, width="stretch")
+                                if st.button("이걸로 확정", key=f"tone_pk_{k}"):
+                                    it["info"]["pick"] = k
+                                    save(work)
+                                    st.rerun()
+            _ch_ids = {it["id"] for it in chosen}
+            unchecked_ = [it for it in t_pend if not it.get("blocked") and it["id"] not in _ch_ids]
+            n_loc = sum(1 for it in chosen if it["kind"] != "still")
+            n_st = sum(1 for it in chosen if it["kind"] == "still")
+            n_img = n_loc * 2 + n_st * n_c
+            price = TONE_PRICE.get(quality)
+            cost_txt = f"약 ${n_img * price:.2f} ({quality} 기준)" if price else f"{quality} 품질 금액은 확인 안 됨"
+            if n_st and t_loc_pend:
+                st.markdown("<span class='tag todo'>순서</span> <span class='small'>장소가 아직 예전 톤입니다. 스틸은 장소를 새로 확정한 뒤에 만들어야 새 빛이 들어갑니다. "
+                            "지금은 장소만 다시 만들고, 스틸 체크는 장소 확정 뒤에 반영됩니다.</span>", unsafe_allow_html=True)
+                n_st, n_img = 0, n_loc * 2
+                cost_txt = f"약 ${n_img * price:.2f} ({quality} 기준)" if price else cost_txt
+            b1, b2 = st.columns(2)
+            with b1:
+                if st.button(f"체크한 것 다시 만들기 (장소 {n_loc}곳 × 후보 2장 · 스틸 {n_st}컷 · {n_img}장 · {cost_txt})",
+                             key=f"tone_go_{ep_no}", type="primary" if n_img else "secondary",
+                             disabled=not (KEYS.get("OPENAI_API_KEY") and n_img)):
+                    st.session_state["tone_ask"] = ep_no
+            with b2:
+                if st.button(f"체크 안 한 것 그대로 통과 ({len(unchecked_)}개)", key=f"tone_pass_{ep_no}", disabled=not unchecked_,
+                             help="예전 톤 그림이지만 이 그림으로 가겠다는 표시입니다. 그 그림을 바꾸면 다시 점검 대상이 됩니다."):
+                    for it in unchecked_:
+                        it["info"]["tone_pass"] = it["info"]["pick"]
+                    save(work)
+                    st.rerun()
+            if st.session_state.get("tone_ask") == ep_no:
+                st.markdown(f"<span class='tag fix'>확인</span> <span class='small'>{n_img}장을 만듭니다 ({cost_txt}). "
+                            "장소는 후보 2장씩 만들고, 위에서 마음에 드는 후보를 직접 확정합니다. 스틸은 자동 검수 뒤 바로 확정됩니다. "
+                            "생성 요청은 실패해도 다시 보내지 않습니다.</span>", unsafe_allow_html=True)
+                y_, n__ = st.columns(2)
+                with y_:
+                    tone_go = st.button("네, 만듭니다", type="primary", key=f"tone_yes_{ep_no}")
+                with n__:
+                    if st.button("취소", key=f"tone_no_{ep_no}"):
+                        st.session_state.pop("tone_ask", None)
+                        st.rerun()
+                if tone_go:
+                    st.session_state.pop("tone_ask", None)
+                    loc_jobs = [it for it in chosen if it["kind"] != "still"]
+                    st_jobs = [it for it in chosen if it["kind"] == "still"] if not t_loc_pend else []
+                    with st.status(f"청춘영화 톤으로 {n_img}장 만드는 중…") as s_:
+                        def one_loc(it):
+                            info = it["info"]
+                            p = info.get("prompt_en", "")
+                            try:
+                                if it["kind"] == "view":
+                                    return imagegen.edit(KEYS["OPENAI_API_KEY"], imagegen.LOC_VIEW + p,
+                                                         [("master.jpg", img_bytes(locs_[it["lid"]]["pick"]))], "9:16", quality,
+                                                         style="location", model=KEYS.get("IMAGE_MODEL", ""))
+                                if info.get("dressing_en") and info["dressing_en"] not in p:
+                                    p += " Set dressing: " + info["dressing_en"]
+                                if info.get("_emblem"):
+                                    return imagegen.edit(KEYS["OPENAI_API_KEY"], cutter.no_logo_words(p) + " " + cutter.EMBLEM_MASTER,
+                                                         [("emblem.jpg", img_bytes(info["_emblem"]))], "16:9", quality,
+                                                         style="location", model=KEYS.get("IMAGE_MODEL", ""))
+                                return imagegen.generate(KEYS["OPENAI_API_KEY"], p, "16:9", quality, style="location")
+                            except Exception as ex:
+                                return ex
+                        locs_ = work.get("loc", {})
+                        if loc_jobs:
+                            with ThreadPoolExecutor(4) as ex:
+                                res_ = list(ex.map(one_loc, [it for it in loc_jobs for _ in range(2)]))
+                            for it, r in zip([it for it in loc_jobs for _ in range(2)], res_):
+                                if isinstance(r, Exception):
+                                    st.error(f"{it['label']}: {r}")
+                                    continue
+                                k = f"works/{work['id']}/{it['path']}/cand_{uuid.uuid4().hex[:6]}.jpg"
+                                store.put_bytes(k, r, "image/jpeg")
+                                it["info"].setdefault("cands", []).append(k)
+                            save(work)
+                        if st_jobs:
+                            make([(it["cut"], cutter.still_prompt(it["cut"], castdesc, locdesc, [n for n, _ in refs_for(it["cut"])], propdesc,
+                                                                  look_text(work, it["cut"]), set(set_loc(work)), prop_texts(work)),
+                                   refs_for(it["cut"])) for it in st_jobs])
+                            finish()
+                        s_.update(label="다시 만들기 완료 · 장소는 위에서 새 후보를 확정합니다", state="complete")
+                    st.rerun()
+
     with c3:
         st.write("")
         label = f"① EP {ep_no} 그림 만들기 ({len(missing)}컷)" if missing else f"EP {ep_no} 그림 완료 · {picked}/{len(cuts)}컷 확정"
-        if st.button(label, type="primary" if missing else "secondary", disabled=not (KEYS.get("OPENAI_API_KEY") and missing)):
+        if t_loc_pend and missing:
+            st.caption("장소를 청춘영화 톤으로 새로 확정한 뒤에 열립니다 (위 톤 점검).")
+        if st.button(label, type="primary" if missing else "secondary", disabled=not (KEYS.get("OPENAI_API_KEY") and missing) or bool(t_loc_pend)):
             with st.status(f"EP {ep_no} 스틸 {len(missing) * n_c}장 생성{' · 자동 검수' if AUTO_QC else ''} 중… (4컷씩 동시, 2~6분)") as s:
                 make([(c, cutter.still_prompt(c, castdesc, locdesc, [n for n, _ in refs_for(c)], propdesc, look_text(work, c), set(set_loc(work)), prop_texts(work)), refs_for(c)) for c in missing])
                 finish()
@@ -2656,6 +2873,13 @@ elif cur == "clip":
         dflt = st.session_state.get("clip_ep", todo[0] if todo else ready[0])
         ep_no = st.selectbox("화", ready, index=ready.index(dflt) if dflt in ready else 0, key="clip_ep",
                              format_func=lambda n: f"EP {n}" + (" ✓" if eps_state.get(str(n), {}).get("clip") == "done" else ""))
+    _tp = [it for it in tone_items(work, ep_no) if it["pending"]]
+    if _tp:
+        st.error(f"EP {ep_no} 청춘영화 톤 점검이 끝나지 않았습니다 · 다시 만들 것 {len(_tp)}개 "
+                 f"({', '.join(it['label'] for it in _tp[:8])}{' …' if len(_tp) > 8 else ''}). 점검이 끝나야 이 화 영상을 만듭니다.")
+        if st.button("04 콘티 그림의 톤 점검으로 가기", type="primary", key="tone_jump"):
+            jump("still", ep_no)
+        st.stop()
     cuts = cutter.fix_screens(allcuts[str(ep_no)]["cuts"])   # 화면 글자 컷은 정지 컷 (영상을 만들지 않음)
     with st.expander("Morphic 연결 시험 (Replicate 교체 준비 · 비용 없음)"):
         st.markdown("<div class='small'>Streamlit 시크릿에 MORPHIC_API_KEY 를 넣고 누릅니다. 도구 목록과 프로젝트 목록만 읽어 오므로 크레딧이 들지 않습니다. "

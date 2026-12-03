@@ -92,6 +92,14 @@ STYLES["location_youth"] = (
     " " + YOUTH_LIGHT + YOUTH_LOOK + "Lived-in details, eye-level camera." + NEG + YOUTH_NEG)
 YOUTH_BANNED = ["cinematic", "epic", "dramatic lighting", "moody", "dark", "photorealistic", "hyper-realistic", "ultra-detailed",
                 "8k", "hdr", "masterpiece", "glossy", "glistening", "sparkling", "bokeh", "lens flare", "god rays", "volumetric light"]
+# 지시문 검사용: dark·glossy 는 물건 묘사(dark walnut, glossy tile)로도 쓰이므로 화면 분위기를 말할 때만 잡는다.
+_YOUTH_PAT = [w for w in YOUTH_BANNED if w not in ("dark", "glossy", "glistening", "sparkling")] + [
+    "dark lighting", "dark mood", "dark grading", "dark atmosphere", "dark and moody", "low-key lighting", "glossy skin", "sparkling eyes"]
+
+
+def youth_words(text: str) -> list[str]:
+    lo = f" {(text or '').lower()} "
+    return [w for w in _YOUTH_PAT if re.search(r"\b" + re.escape(w) + r"\b(?!-)", lo)]
 
 
 def _style(style: str) -> str:
@@ -188,8 +196,7 @@ def banned_in(text: str) -> list[str]:
     t = f" {text} "
     out = [f"'{w.strip()}' → {why}" for w, why in BANNED if w in t]
     if TONE == "youth":                                # 청춘영화 톤에서 쓰지 않는 말 (영상 문법 가이드 8장)
-        tl = t.lower()
-        out += [f"'{w}' → 청춘영화 톤에서 쓰지 않는 말" for w in YOUTH_BANNED if re.search(r"\b" + re.escape(w) + r"\b", tl)]
+        out += [f"'{w}' → 청춘영화 톤에서 쓰지 않는 말" for w in youth_words(t)]
     return out
 
 
