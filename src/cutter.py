@@ -223,6 +223,15 @@ def split(api_key: str, ep: dict, bible: dict | None, model: str = "", review: b
                 changes = [str(x) for x in (r.get("changes") or [])][:30]
         except Exception as ex:                       # 감수가 실패해도 감독 콘티는 살림
             changes = [f"감수 단계 오류로 감독 콘티를 그대로 씀: {str(ex)[:100]}"]
+    return split_from({**first, "cuts": cuts, "changes": changes}, ep, bible, model or DEFAULT_MODEL, props, looks, views)
+
+
+def split_from(first: dict, ep: dict, bible: dict | None, model: str = "", props: dict | None = None,
+               looks: dict | None = None, views: dict | None = None) -> dict:
+    """감독·감수가 끝난 콘티(JSON)를 엔진 규칙으로 정리한다. API 없이 파일로 받은 콘티도 이 길로 들어온다."""
+    cuts = first.get("cuts", []) or []
+    new_props = [x for x in (first.get("props") or []) if isinstance(x, dict) and x.get("name")]
+    changes = [str(x) for x in (first.get("changes") or [])][:30]
     known = dict(props or {})
     for x in new_props:                               # 이미 등록된 소품의 설명은 바꾸지 않는다 (화마다 같은 물건)
         known.setdefault(str(x["name"]).strip(), str(x.get("desc_en", "")).strip())
@@ -316,6 +325,13 @@ def breakdown(api_key: str, ep: dict, bible: dict | None, props: dict | None = N
               views: dict | None = None, model: str = "") -> dict:
     """한 화의 준비물(장소 시점·소품·분장의상)을 대본에서 뽑는다. 이미 등록된 이름은 빼고 돌려준다."""
     r = _ask(api_key, BREAKDOWN, episode_text(ep, bible, props, looks, views), model)
+    return breakdown_from(r, bible, props, looks, views)
+
+
+def breakdown_from(r: dict, bible: dict | None, props: dict | None = None, looks: dict | None = None,
+                   views: dict | None = None) -> dict:
+    """조감독 준비물(JSON)을 엔진 규칙으로 거른다. API 없이 파일로 받은 준비물도 이 길로 들어온다."""
+    r = r if isinstance(r, dict) else {}
     nm = name_map(bible)
     locs = {l["id"] for l in (bible or {}).get("locations", [])}
     out = {"views": [], "props": [], "looks": []}

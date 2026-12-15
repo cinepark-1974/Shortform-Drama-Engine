@@ -19,7 +19,7 @@ from src import videogen, bible as bb
 from src import cutter, design, dubbing, editor, imagegen, lipcheck, profiles, qc, script_parser, sound
 from src.store import Store, secrets_dict
 
-VERSION = "v1.14.1"
+VERSION = "v1.15.0"
 st.set_page_config(page_title="숏폼드라마 엔진", page_icon="🎬", layout="wide")
 
 # ───────── 화면 색: 밝은 푸른 바탕, 포인트 #191970 · #FFCB05, Paperlogy, 그림자·그라데이션 없음 ─────────
@@ -2088,10 +2088,12 @@ elif cur == "cut":
     locdesc = {l["id"]: (l["name"], work.get("loc", {}).get(l["id"], {}).get("prompt_en", "") or l.get("desc", "")) for l in B["locations"]}
     propdesc = {n: v.get("prompt_en", "") for n, v in work.get("props", {}).items()}
 
-    def run_breakdown(n: int, ep_: dict):
-        """이 화 대본에서 준비물(장소 시점·소품·분장의상)을 뽑아 등록한다. 실패해도 콘티는 계속 만든다."""
+    def run_breakdown(n: int, ep_: dict, raw: dict | None = None):
+        """이 화 대본에서 준비물(장소 시점·소품·분장의상)을 뽑아 등록한다. 실패해도 콘티는 계속 만든다.
+        raw 가 있으면 API 를 부르지 않고 파일로 받은 준비물을 같은 규칙으로 거른다."""
         try:
-            bd = cutter.breakdown(KEYS["ANTHROPIC_API_KEY"], ep_, B, propdesc, look_notes(work), view_notes(work), MODEL)
+            bd = (cutter.breakdown_from(raw, B, propdesc, look_notes(work), view_notes(work)) if raw is not None else
+                  cutter.breakdown(KEYS["ANTHROPIC_API_KEY"], ep_, B, propdesc, look_notes(work), view_notes(work), MODEL))
         except Exception as ex:
             st.warning(f"준비물 뽑기 실패 ({str(ex)[:100]}). 콘티는 그대로 만듭니다.")
             return
@@ -2193,6 +2195,71 @@ elif cur == "cut":
         store_cuts(ep_no, cutter.normalize(json.loads(smp.read_text("utf-8"))["cuts"], ep, B), "sample")
         save(work)
         st.rerun()
+
+    with st.expander("콘티 파일로 만들기 (API 비용 없음 · Claude 프로젝트에서 작성)", expanded=not KEYS.get("ANTHROPIC_API_KEY")):
+        st.caption("① 의뢰서를 내려받아 Claude 프로젝트 대화에 올리면, Claude가 엔진과 같은 규칙(감독·감수·조감독)으로 콘티 파일을 만들어 줍니다. "
+                   "② 그 파일을 아래에 올리면 화마다 준비물 등록 → 컷 정리 → 저장까지 버튼과 똑같이 처리됩니다. Anthropic API 는 부르지 않습니다.")
+        q1, q2 = st.columns(2)
+        with q1:
+            rq_from = st.number_input("의뢰서 시작 화", 1, n_ep, min(todo) if todo else ep_no, key="rq_from")
+        with q2:
+            rq_to = st.number_input("끝 화", 1, n_ep, min(n_ep, int(rq_from) + 9), key="rq_to")
+        rq_eps = list(range(int(rq_from), int(max(rq_from, rq_to)) + 1))
+        req = {"kind": "cut_request", "version": 1, "work_title": work.get("title") or parsed.get("title", ""),
+               "rules": {"director": cutter.SYSTEM, "review": cutter.REVIEW, "breakdown": cutter.BREAKDOWN},
+               "answer_format": {"kind": "cut_answer", "work_title": "(같은 제목)",
+                                 "episodes": {"<화 번호>": {"breakdown": "조감독 규칙의 JSON (views·props·looks)",
+                                                         "props": "감독 규칙의 props", "new_looks": "감독 규칙의 new_looks",
+                                                         "cuts": "감수까지 끝난 cuts", "changes": "감수에서 고친 점"}}},
+               "registered": {"props": propdesc, "looks": look_notes(work), "views": view_notes(work),
+                              "characters": [c["name"] for c in B["characters"]], "locations": {l["id"]: l["name"] for l in B["locations"]}},
+               "episodes": {str(n): {"text": cutter.episode_text(parsed["episodes"][n - 1], B, propdesc, look_notes(work), view_notes(work)),
+                                     "has_cuts": str(n) in allcuts} for n in rq_eps}}
+        st.download_button(f"① 콘티 의뢰서 내려받기 (EP {rq_eps[0]}~{rq_eps[-1]})", json.dumps(req, ensure_ascii=False, indent=1).encode("utf-8"),
+                           file_name=f"콘티의뢰서_EP{rq_eps[0]:03d}-{rq_eps[-1]:03d}.json", mime="application/json", key="rq_dl")
+        ans_f = st.file_uploader("② 콘티 파일 올리기 (Claude 가 만든 cut_answer JSON)", type=["json"], key="ans_up")
+        over = st.checkbox("콘티가 이미 있는 화도 바꾸기 (그 화의 스틸·영상은 보관함으로 옮겨짐)", key="ans_over")
+        if ans_f is not None:
+            try:
+                ans = json.loads(ans_f.getvalue().decode("utf-8"))
+            except Exception as ex:
+                ans = {}
+                st.error(f"JSON 을 읽지 못했습니다: {ex}")
+            eps_in = {int(k): v for k, v in (ans.get("episodes") or {}).items() if str(k).isdigit() and 1 <= int(k) <= n_ep and isinstance(v, dict)}
+            if ans and ans.get("kind") != "cut_answer":
+                st.error("콘티 파일(cut_answer)이 아닙니다.")
+            elif ans and ans.get("work_title") and ans["work_title"] != (work.get("title") or parsed.get("title", "")):
+                st.error(f"다른 작품의 콘티 파일입니다: {ans['work_title']}")
+            elif eps_in:
+                skip = [n for n in eps_in if str(n) in allcuts and not over]
+                go = sorted(n for n in eps_in if n not in skip)
+                st.markdown(f"<span class='small'>파일 안 화: {', '.join(map(str, sorted(eps_in)))}"
+                            + (f" · 콘티가 이미 있어 건너뜀: {', '.join(map(str, skip))}" if skip else "") + "</span>", unsafe_allow_html=True)
+                if go and st.button(f"② 콘티 {len(go)}화 넣기 (EP {go[0]}~{go[-1]}, 비용 없음)", type="primary", key="ans_go"):
+                    done_, bad_ = [], []
+                    for n in go:
+                        raw = eps_in[n]
+                        try:
+                            if raw.get("breakdown") is not None:
+                                run_breakdown(n, parsed["episodes"][n - 1], raw["breakdown"])
+                            r = cutter.split_from(raw, parsed["episodes"][n - 1], B, "claude-project",
+                                                  props=propdesc, looks=look_notes(work), views=view_notes(work))
+                            if not r["cuts"]:
+                                raise ValueError("cuts 가 비어 있음")
+                            add_props(r)
+                            store_cuts(n, r["cuts"], "claude-project", r.get("changes"))
+                            done_.append(n)
+                        except Exception as ex:
+                            bad_.append(f"EP {n}: {str(ex)[:80]}")
+                    save(work)
+                    st.session_state["ans_msg"] = (done_, bad_)
+                    st.rerun()
+        if st.session_state.get("ans_msg"):
+            d_, b_ = st.session_state.pop("ans_msg")
+            if d_:
+                st.success(f"콘티를 넣었습니다: EP {', '.join(map(str, d_))}")
+            for x in b_:
+                st.error(x)
 
     st.markdown(f"**EP {ep['ep']}** · {ep['emotion']} · <span class='hook'>{ep['hook']}</span>", unsafe_allow_html=True)
     items = prep_items(work, str(ep_no), {l["id"]: l["name"] for l in B["locations"]})
